@@ -102,12 +102,17 @@ int             either_copyout(int user_dst, uint64 dst, void *src, uint64 len);
 int             either_copyin(void *dst, int user_src, uint64 src, uint64 len);
 void            procdump(void);
 
+void priority_boost(void);
+
 int Hello(void);
 int Getpid2(void);
 int Getppid(void);
 int Getnumchild(void);
 int Getsyscount(void);
 int Getchildsyscount(int);
+
+int Getlevel(void);
+int Getmlfqinfo(int,uint64);
 
 // swtch.S
 void            swtch(struct context*, struct context*);

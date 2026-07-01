@@ -105,4 +105,17 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  int curr_qlevel;
+  int curr_ticks;
+  int ticks[4];
+  int num_scheduled;
+  int syscalls_start;
+};
+
+struct mlfqinfo {
+  int level;           // current queue level
+  int ticks[4];        // total ticks consumed at each level
+  int times_scheduled; // number of times the process has been scheduled
+  int total_syscalls;  // total system calls made (from PA1)
 };

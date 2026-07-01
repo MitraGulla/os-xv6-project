@@ -6,6 +6,8 @@
 #include "proc.h"
 #include "defs.h"
 
+#define levels 4
+
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
@@ -19,6 +21,9 @@ extern void forkret(void);
 static void freeproc(struct proc *p);
 
 extern char trampoline[]; // trampoline.S
+
+int time_quantum[levels]={2,4,8,16};
+struct spinlock index_lock;
 
 // helps ensure that wakeups of wait()ing
 // parents are not lost. helps obey the
@@ -51,6 +56,8 @@ procinit(void)
   
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  initlock(&index_lock, "rr_indexes");
+
   for(p = proc; p < &proc[NPROC]; p++) {
       initlock(&p->lock, "proc");
       p->state = UNUSED;
@@ -147,6 +154,15 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+  p->curr_qlevel=0;
+  p->curr_ticks=0;
+  for(int i=0;i<levels;i++){
+    p->ticks[i]=0;
+  }
+
+  p->num_scheduled=0;
+  p->syscalls_start=0;
+
   return p;
 }
 
@@ -171,6 +187,14 @@ freeproc(struct proc *p)
   p->xstate = 0;
   p->state = UNUSED;
   p->numsyscalls=0;
+
+  p->curr_qlevel=0;
+  p->curr_ticks=0;
+  for(int i=0;i<levels;i++){
+    p->ticks[i]=0;
+  }
+  p->num_scheduled=0;
+  p->syscalls_start=0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -423,40 +447,89 @@ kwait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
-void
-scheduler(void)
-{
+
+
+int rr_indexes[levels]={0,0,0,0};
+void scheduler(void){
   struct proc *p;
   struct cpu *c = mycpu();
 
   c->proc = 0;
+
   for(;;){
-    // The most recent process to run may have had interrupts
-    // turned off; enable them to avoid a deadlock if all
-    // processes are waiting. Then turn them back off
-    // to avoid a possible race between an interrupt
-    // and wfi.
     intr_on();
     intr_off();
 
-    int found = 0;
-    for(p = proc; p < &proc[NPROC]; p++) {
-      acquire(&p->lock);
-      if(p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        p->state = RUNNING;
-        c->proc = p;
-        swtch(&c->context, &p->context);
+    int found=0;
+    int level=0;
 
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
+    for(level=0;level<4;level++){
+      int start;
+      int end;
+      int s0,s1,e0,e1;
+      acquire(&index_lock);
+      s0=rr_indexes[level];
+      e0=NPROC;
+
+      s1=0;
+      e1=rr_indexes[level];
+      release(&index_lock);
+      
+      for(int j=0;j<2;j++){
+        if (j==0) {
+          start=s0;
+          end=e0;
+        }
+        if (j==1) {
+          start=s1;
+          end=e1;
+        }
+
+        for(int i=start;i<end;i++){
+          p=&proc[i];
+          acquire(&p->lock);
+
+          if (p->state==RUNNABLE && p->curr_qlevel==level){
+            found=1;
+
+            p->state=RUNNING;
+            p->num_scheduled++;
+            
+            c->proc=p;
+             if (p->curr_ticks == 0){
+              p->syscalls_start=p->numsyscalls;
+            } 
+
+            acquire(&index_lock);
+            rr_indexes[level]=(i+1)% NPROC;
+            release(&index_lock);
+
+            swtch(&c->context,&p->context);
+
+            int time_slice=time_quantum[p->curr_qlevel];
+            if (p->state==RUNNABLE && p->curr_ticks >= time_slice){
+
+              int diff_s=(p->numsyscalls)-(p->syscalls_start);
+              if (diff_s < p->curr_ticks && p->curr_qlevel<3){
+                p->curr_qlevel++;
+              }
+              p->curr_ticks=0;
+              p->syscalls_start=p->numsyscalls;
+            }
+
+            c->proc=0;
+            found=1;
+            release(&p->lock);
+            break;
+          }
+
+          release(&p->lock);
+        }
+        if (found) break;
       }
-      release(&p->lock);
+      if (found) break;
     }
+    
     if(found == 0) {
       // nothing to run; stop running on this core until an interrupt.
       asm volatile("wfi");
@@ -501,6 +574,21 @@ yield(void)
   sched();
   release(&p->lock);
 }
+
+void priority_boost(void){
+  struct proc* p;
+
+  for(p=proc;p<&proc[NPROC];p++){
+    acquire(&p->lock);
+
+    if (p->state==RUNNABLE){
+      p->curr_qlevel=0;
+      p->curr_ticks=0;
+      p->syscalls_start=p->numsyscalls;
+    }
+    release(&p->lock);
+  }
+} 
 
 // A fork child's very first scheduling by scheduler()
 // will swtch to forkret.
@@ -559,7 +647,7 @@ sleep(void *chan, struct spinlock *lk)
   // Go to sleep.
   p->chan = chan;
   p->state = SLEEPING;
-
+  
   sched();
 
   // Tidy up.
@@ -745,6 +833,7 @@ int Getsyscount(void){
   acquire(&p->lock);
   int count=p->numsyscalls;
   release(&p->lock);
+
   return count;
 
 }
@@ -772,4 +861,48 @@ int Getchildsyscount(int pid){
   release(&wait_lock);
 
   return numsys;
+}
+
+int Getlevel(void){
+  struct proc* p=myproc();
+  int level;
+
+  acquire(&p->lock);
+  level=p->curr_qlevel;
+  release(&p->lock);
+
+  return level;
+}
+
+int Getmlfqinfo(int pid,uint64 user_addr){
+  struct proc* p;
+  struct mlfqinfo temp_info;
+  int found=0;
+
+  for(p=proc;p<&proc[NPROC];p++){
+    acquire(&p->lock);
+    if (p->pid==pid){
+      found=1;
+      temp_info.level=p->curr_qlevel;
+
+      temp_info.ticks[0]=p->ticks[0];
+      temp_info.ticks[1]=p->ticks[1];
+      temp_info.ticks[2]=p->ticks[2];
+      temp_info.ticks[3]=p->ticks[3];
+
+      temp_info.times_scheduled=p->num_scheduled;
+      temp_info.total_syscalls=p->numsyscalls;
+
+      release(&p->lock);
+      break;
+    }
+    release(&p->lock);
+  }
+
+  if (found==0) return -1;
+
+  struct proc* curr_proc=myproc();
+  int val=copyout(curr_proc->pagetable,user_addr,(char *)&temp_info, sizeof(temp_info));
+  if (val<0) return -1;
+  return 0;
 }

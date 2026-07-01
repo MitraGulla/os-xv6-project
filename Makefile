@@ -151,6 +151,10 @@ UPROGS=\
 	$U/_testgetppid\
 	$U/_testgetcount\
 	$U/_testcsyscount\
+	$U/_testm1\
+	$U/_testm2\
+	$U/_testm3\
+	$U/_testm4\
 
 	
 

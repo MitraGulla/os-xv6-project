@@ -11,6 +11,12 @@ uint ticks;
 
 extern char trampoline[], uservec[];
 
+extern struct proc proc[];
+extern int time_quantum[];
+
+uint global_ticks=0;
+
+
 // in kernelvec.S, calls kerneltrap().
 void kernelvec();
 
@@ -81,8 +87,56 @@ usertrap(void)
     kexit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
-    yield();
+  // if(which_dev == 2) yield();
+  if (which_dev==2){
+    struct proc *p=myproc();
+
+    int should_yield=0;
+
+    if (p!=0){
+      acquire(&p->lock);
+
+      p->curr_ticks++;
+      p->ticks[p->curr_qlevel]++;
+
+      int time_slice=time_quantum[p->curr_qlevel];
+
+      if (p->curr_ticks>=time_slice){
+        should_yield=1;                  //Handled in schdeuler
+      }
+      int curr_level=p->curr_qlevel;
+
+      release(&p->lock);
+
+      if(should_yield==0){
+        struct proc* temp;
+        for(temp=proc;temp<&proc[NPROC];temp++){
+          acquire(&temp->lock);
+          if (temp->state==RUNNABLE && temp->curr_qlevel<curr_level){
+            should_yield=1;
+
+            release(&temp->lock);
+            break;
+          }
+          release(&temp->lock);
+        }
+      }
+    }
+
+    if (cpuid()==0){
+      global_ticks++;
+      if (global_ticks>=128){
+        global_ticks=0;
+        priority_boost();
+        should_yield=1;
+      }
+    }
+
+    if (should_yield)
+      yield();
+  }
+
+
 
   prepare_return();
 
@@ -152,8 +206,55 @@ kerneltrap()
   }
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2 && myproc() != 0)
-    yield();
+  // if(which_dev == 2 && myproc() != 0) yield();
+
+  if (which_dev==2){
+    struct proc *p=myproc();
+
+    int should_yield=0;
+
+    if (p!=0){
+      acquire(&p->lock);
+
+      p->curr_ticks++;
+      p->ticks[p->curr_qlevel]++;
+
+      int time_slice=time_quantum[p->curr_qlevel];
+
+      if (p->curr_ticks >= time_slice){
+        should_yield=1;                  //Handled in schdeuler
+      }
+      int curr_level=p->curr_qlevel;
+
+      release(&p->lock);
+
+      if(should_yield==0){
+        struct proc* temp;
+        for(temp=proc;temp<&proc[NPROC];temp++){
+          acquire(&temp->lock);
+          if (temp->state==RUNNABLE && temp->curr_qlevel<curr_level){
+            should_yield=1;
+
+            release(&temp->lock);
+            break;
+          }
+          release(&temp->lock);
+        }
+      }
+    }
+
+    if (cpuid()==0){
+      global_ticks++;
+      if (global_ticks>=128){
+        global_ticks=0;
+        priority_boost();
+        should_yield=1;
+      }
+    }
+
+    if (p!=0 && should_yield)
+      yield();
+  }
 
   // the yield() may have caused some traps to occur,
   // so restore trap registers for use by kernelvec.S's sepc instruction.

@@ -136,3 +136,18 @@ uint64 sys_getchildsyscount(void){
 
   return Getchildsyscount(pid);
 }
+
+
+uint64 sys_getlevel(void){
+  return Getlevel();
+}
+
+uint64 sys_getmlfqinfo(void){
+  int pid;
+  uint64 user_addr;
+
+  argint(0,&pid);
+  argaddr(1,&user_addr);
+
+  return Getmlfqinfo(pid,user_addr);
+}

@@ -2,6 +2,13 @@
 
 struct stat;
 
+struct mlfqinfo {
+    int level;           // current queue level
+    int ticks[4];        // total ticks consumed at each level
+    int times_scheduled; // number of times the process has been scheduled
+    int total_syscalls;  // total system calls made (from PA1)
+};
+
 // system calls
 int fork(void);
 int exit(int) __attribute__((noreturn));
@@ -32,6 +39,9 @@ int getnumchild(void);
 int getsyscount(void);
 int getchildsyscount(int);
 
+int getlevel(void);
+int getmlfqinfo(int, struct mlfqinfo*);
+
 // ulib.c
 int stat(const char*, struct stat*);
 char* strcpy(char*, const char*);
@@ -54,3 +64,5 @@ void printf(const char*, ...) __attribute__ ((format (printf, 1, 2)));
 // umalloc.c
 void* malloc(uint);
 void free(void*);
+
+
