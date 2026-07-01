@@ -107,3 +107,32 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64 sys_hello(void){
+  return Hello();
+}
+
+uint64 sys_getpid2(void){
+  return Getpid2();
+
+}
+
+uint64 sys_getppid(void){
+  return Getppid();
+}
+
+uint64 sys_getnumchild(void){
+
+  return Getnumchild();
+}
+
+uint64 sys_getsyscount(void){
+  return Getsyscount();
+}
+
+uint64 sys_getchildsyscount(void){
+  int pid;
+  argint(0,&pid);
+
+  return Getchildsyscount(pid);
+}

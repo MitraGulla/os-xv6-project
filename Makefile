@@ -145,6 +145,14 @@ UPROGS=\
 	$U/_logstress\
 	$U/_forphan\
 	$U/_dorphan\
+	$U/_test_numch\
+	$U/_testhello\
+	$U/_testgetpid2\
+	$U/_testgetppid\
+	$U/_testgetcount\
+	$U/_testcsyscount\
+
+	
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)

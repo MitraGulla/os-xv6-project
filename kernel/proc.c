@@ -124,6 +124,7 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->numsyscalls=0;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -169,6 +170,7 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->numsyscalls=0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -687,4 +689,87 @@ procdump(void)
     printf("%d %s %s", p->pid, state, p->name);
     printf("\n");
   }
+}
+
+
+int Hello(void){
+  printf("Hello from the kernel!\n");
+  return 0;
+}
+
+int Getpid2(void){
+  struct proc *p=myproc();
+  int pid=p->pid;
+
+  return pid;
+}
+
+int Getppid(void){
+  struct proc *p=myproc();
+
+  int ppid;
+  acquire(&wait_lock);
+
+  if (p->parent){
+    acquire(&p->parent->lock);
+    ppid=p->parent->pid;
+    release(&p->parent->lock);
+  }
+  else ppid=-1;
+
+  release(&wait_lock);
+  return ppid;
+}
+
+int Getnumchild(void){
+  struct proc *currproc = myproc();
+  struct proc *p;
+  int count=0;
+
+  acquire(&wait_lock);
+  for(p=proc;p<&proc[NPROC];p++){
+    acquire(&p->lock);
+    if (p->state!=ZOMBIE && p->parent==currproc ){
+      count++;
+    }
+    release(&p->lock);
+  }
+  release(&wait_lock);
+  return count;
+}
+
+
+int Getsyscount(void){
+  struct proc *p=myproc();
+
+  acquire(&p->lock);
+  int count=p->numsyscalls;
+  release(&p->lock);
+  return count;
+
+}
+
+int Getchildsyscount(int pid){
+  struct proc* curr_proc=myproc();
+  struct proc *p;
+  int numsys=-1;
+
+  acquire(&wait_lock);
+  for(p=proc;p<&proc[NPROC];p++){
+
+    acquire(&p->lock); 
+    if (p->parent==curr_proc ){
+
+      if (p->pid==pid){
+        numsys=p->numsyscalls;
+        release(&p->lock);
+
+        break;
+      }
+    }
+    release(&p->lock);
+  }
+  release(&wait_lock);
+
+  return numsys;
 }
