@@ -28,6 +28,8 @@ struct cpu {
 
 extern struct cpu cpus[NCPU];
 
+
+
 // per-process data for the trap handling code in trampoline.S.
 // sits in a page by itself just under the trampoline page in the
 // user page table. not specially mapped in the kernel page table.
@@ -111,6 +113,12 @@ struct proc {
   int ticks[4];
   int num_scheduled;
   int syscalls_start;
+
+  int page_faults;
+  int pages_evicted;
+  int pages_swapped_in;
+  int pages_swapped_out;
+  int resident_pages;
 };
 
 struct mlfqinfo {
@@ -118,4 +126,13 @@ struct mlfqinfo {
   int ticks[4];        // total ticks consumed at each level
   int times_scheduled; // number of times the process has been scheduled
   int total_syscalls;  // total system calls made (from PA1)
+};
+
+
+struct vmstats {
+  int page_faults;
+  int pages_evicted;
+  int pages_swapped_in;
+  int pages_swapped_out;
+  int resident_pages;
 };

@@ -9,6 +9,14 @@ struct mlfqinfo {
     int total_syscalls;  // total system calls made (from PA1)
 };
 
+struct vmstats {
+    int page_faults;
+    int pages_evicted;
+    int pages_swapped_in;
+    int pages_swapped_out;
+    int resident_pages;
+};
+
 // system calls
 int fork(void);
 int exit(int) __attribute__((noreturn));
@@ -41,6 +49,7 @@ int getchildsyscount(int);
 
 int getlevel(void);
 int getmlfqinfo(int, struct mlfqinfo*);
+int getvmstats(int, struct vmstats*);
 
 // ulib.c
 int stat(const char*, struct stat*);

@@ -151,3 +151,15 @@ uint64 sys_getmlfqinfo(void){
 
   return Getmlfqinfo(pid,user_addr);
 }
+
+uint64
+sys_getvmstats(void)
+{
+  int pid;
+  uint64 addr;
+
+  argint(0, &pid);
+  argaddr(1, &addr);
+
+  return Getvmstats(pid, addr);
+}

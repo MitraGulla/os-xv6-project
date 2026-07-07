@@ -31,6 +31,7 @@ struct spinlock index_lock;
 // must be acquired before any p->lock.
 struct spinlock wait_lock;
 
+
 // Allocate a page for each process's kernel stack.
 // Map it high in memory, followed by an invalid
 // guard page.
@@ -159,9 +160,18 @@ found:
   for(int i=0;i<levels;i++){
     p->ticks[i]=0;
   }
-
   p->num_scheduled=0;
   p->syscalls_start=0;
+
+
+  /*for(int i = 0; i < MAX_SWAP_PAGES; i++){
+    p->swap_table[i].valid = 0;
+  }*/
+  p->page_faults=0;
+  p->pages_evicted=0;
+  p->pages_swapped_in=0;
+  p->pages_swapped_out=0;
+  p->resident_pages=0;
 
   return p;
 }
@@ -195,6 +205,12 @@ freeproc(struct proc *p)
   }
   p->num_scheduled=0;
   p->syscalls_start=0;
+
+  p->page_faults=0;
+  p->pages_evicted=0;
+  p->pages_swapped_in=0;
+  p->pages_swapped_out=0;
+  p->resident_pages=0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -295,7 +311,7 @@ kfork(void)
   }
 
   // Copy user memory from parent to child.
-  if(uvmcopy(p->pagetable, np->pagetable, p->sz) < 0){
+  if(uvmcopy(p->pagetable, np->pagetable, p->sz,np) < 0){
     freeproc(np);
     release(&np->lock);
     return -1;
@@ -448,6 +464,48 @@ kwait(uint64 addr)
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
 
+/*void
+scheduler(void)
+{
+  struct proc *p;
+  struct cpu *c = mycpu();
+
+  c->proc = 0;
+  for(;;){
+    // The most recent process to run may have had interrupts
+    // turned off; enable them to avoid a deadlock if all
+    // processes are waiting. Then turn them back off
+    // to avoid a possible race between an interrupt
+    // and wfi.
+    intr_on();
+    intr_off();
+
+    int found = 0;
+    for(p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+      if(p->state == RUNNABLE) {
+        // Switch to chosen process.  It is the process's job
+        // to release its lock and then reacquire it
+        // before jumping back to us.
+        p->state = RUNNING;
+        c->proc = p;
+        swtch(&c->context, &p->context);
+
+        // Process is done running for now.
+        // It should have changed its p->state before coming back.
+        c->proc = 0;
+        found = 1;
+      }
+      release(&p->lock);
+    }
+    if(found == 0) {
+      // nothing to run; stop running on this core until an interrupt.
+      asm volatile("wfi");
+    }
+  }
+    //int index = (rr_indexes[level] + i) % NPROC;
+    //p=&proc[index];
+}*/
 
 int rr_indexes[levels]={0,0,0,0};
 void scheduler(void){
@@ -905,4 +963,33 @@ int Getmlfqinfo(int pid,uint64 user_addr){
   int val=copyout(curr_proc->pagetable,user_addr,(char *)&temp_info, sizeof(temp_info));
   if (val<0) return -1;
   return 0;
+}
+
+
+int
+Getvmstats(int pid, uint64 addr)
+{
+  struct proc *p;
+
+  for(p = proc; p < &proc[NPROC]; p++){
+    acquire(&p->lock);
+    if(p->state != UNUSED && p->pid == pid){
+
+      struct vmstats stats;
+      stats.page_faults = p->page_faults;
+      stats.pages_evicted = p->pages_evicted;
+      stats.pages_swapped_in = p->pages_swapped_in;
+      stats.pages_swapped_out = p->pages_swapped_out;
+      stats.resident_pages = p->resident_pages;
+      release(&p->lock);
+
+      if(copyout(myproc()->pagetable, addr, (char *)&stats, sizeof(stats)) < 0)
+        return -1;
+      
+      return 0;
+    }
+    release(&p->lock);
+  }
+
+  return -1; 
 }

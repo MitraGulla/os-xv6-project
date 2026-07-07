@@ -9,6 +9,8 @@ struct sleeplock;
 struct stat;
 struct superblock;
 
+struct frame;
+
 // bio.c
 void            binit(void);
 struct buf*     bread(uint, uint);
@@ -59,6 +61,10 @@ void            ireclaim(int);
 void*           kalloc(void);
 void            kfree(void *);
 void            kinit(void);
+
+
+void* kalloc_user(uint64 , struct proc*);
+void  kfree_user(uint64);
 
 // log.c
 void            initlog(int, struct superblock*);
@@ -113,6 +119,7 @@ int Getchildsyscount(int);
 
 int Getlevel(void);
 int Getmlfqinfo(int,uint64);
+int Getvmstats(int, uint64);
 
 // swtch.S
 void            swtch(struct context*, struct context*);
@@ -170,7 +177,7 @@ int             mappages(pagetable_t, uint64, uint64, uint64, int);
 pagetable_t     uvmcreate(void);
 uint64          uvmalloc(pagetable_t, uint64, uint64, int);
 uint64          uvmdealloc(pagetable_t, uint64, uint64);
-int             uvmcopy(pagetable_t, pagetable_t, uint64);
+int             uvmcopy(pagetable_t, pagetable_t, uint64, struct proc*);
 void            uvmfree(pagetable_t, uint64);
 void            uvmunmap(pagetable_t, uint64, uint64, int);
 void            uvmclear(pagetable_t, uint64);
@@ -181,6 +188,13 @@ int             copyin(pagetable_t, char *, uint64, uint64);
 int             copyinstr(pagetable_t, char *, uint64, uint64);
 int             ismapped(pagetable_t, uint64);
 uint64          vmfault(pagetable_t, uint64, int);
+
+
+int   swap_alloc(struct proc*);
+void  swap_out_page(struct proc*, uint64, uint64);
+void  swap_in_page(struct proc*, uint64, uint64);
+void free_swapslot(int );
+
 
 // plic.c
 void            plicinit(void);

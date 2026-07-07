@@ -155,7 +155,10 @@ UPROGS=\
 	$U/_testm2\
 	$U/_testm3\
 	$U/_testm4\
-
+	$U/_t1\
+	$U/_t2\
+	$U/_t3\
+	$U/_t4\
 	
 
 fs.img: mkfs/mkfs README $(UPROGS)
