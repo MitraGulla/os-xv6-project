@@ -15,6 +15,10 @@ struct vmstats {
     int pages_swapped_in;
     int pages_swapped_out;
     int resident_pages;
+
+    int disk_reads;
+    int disk_writes;
+    int avg_disk_latency;
 };
 
 // system calls
@@ -50,6 +54,9 @@ int getchildsyscount(int);
 int getlevel(void);
 int getmlfqinfo(int, struct mlfqinfo*);
 int getvmstats(int, struct vmstats*);
+
+int setdisksched(int);
+int setdiskfail(int);
 
 // ulib.c
 int stat(const char*, struct stat*);

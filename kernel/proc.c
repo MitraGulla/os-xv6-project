@@ -173,6 +173,10 @@ found:
   p->pages_swapped_out=0;
   p->resident_pages=0;
 
+  p->disk_reads=0;
+  p->disk_writes=0;
+  p->total_disk_latency=0;
+
   return p;
 }
 
@@ -211,6 +215,10 @@ freeproc(struct proc *p)
   p->pages_swapped_in=0;
   p->pages_swapped_out=0;
   p->resident_pages=0;
+
+  p->disk_reads=0;
+  p->disk_writes=0;
+  p->total_disk_latency=0;
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -309,13 +317,16 @@ kfork(void)
   if((np = allocproc()) == 0){
     return -1;
   }
+  release(&np->lock);
 
   // Copy user memory from parent to child.
   if(uvmcopy(p->pagetable, np->pagetable, p->sz,np) < 0){
+    acquire(&np->lock);
     freeproc(np);
     release(&np->lock);
     return -1;
   }
+  acquire(&np->lock);
   np->sz = p->sz;
 
   // copy saved user registers.
@@ -335,6 +346,7 @@ kfork(void)
   pid = np->pid;
 
   release(&np->lock);
+
 
   acquire(&wait_lock);
   np->parent = p;
@@ -409,6 +421,53 @@ kexit(int status)
 
 // Wait for a child process to exit and return its pid.
 // Return -1 if this process has no children.
+// int
+// kwait(uint64 addr)
+// {
+//   struct proc *pp;
+//   int havekids, pid;
+//   struct proc *p = myproc();
+
+//   acquire(&wait_lock);
+
+//   for(;;){
+//     // Scan through table looking for exited children.
+//     havekids = 0;
+//     for(pp = proc; pp < &proc[NPROC]; pp++){
+//       if(pp->parent == p){
+//         // make sure the child isn't still in exit() or swtch().
+//         acquire(&pp->lock);
+
+//         havekids = 1;
+//         if(pp->state == ZOMBIE){
+//           // Found one.
+//           pid = pp->pid;
+//           if(addr != 0 && copyout(p->pagetable, addr, (char *)&pp->xstate,
+//                                   sizeof(pp->xstate)) < 0) {
+//             release(&pp->lock);
+//             release(&wait_lock);
+//             return -1;
+//           }
+//           freeproc(pp);
+//           release(&pp->lock);
+//           release(&wait_lock);
+//           return pid;
+//         }
+//         release(&pp->lock);
+//       }
+//     }
+
+//     // No point waiting if we don't have any children.
+//     if(!havekids || killed(p)){
+//       release(&wait_lock);
+//       return -1;
+//     }
+    
+//     // Wait for a child to exit.
+//     sleep(p, &wait_lock);  //DOC: wait-sleep
+//   }
+// }
+
 int
 kwait(uint64 addr)
 {
@@ -430,15 +489,22 @@ kwait(uint64 addr)
         if(pp->state == ZOMBIE){
           // Found one.
           pid = pp->pid;
-          if(addr != 0 && copyout(p->pagetable, addr, (char *)&pp->xstate,
-                                  sizeof(pp->xstate)) < 0) {
-            release(&pp->lock);
-            release(&wait_lock);
-            return -1;
-          }
+          
+          // 1. Copy the exit status locally while we hold the locks
+          int child_xstate = pp->xstate; 
+
+          // 2. Free the child process and drop ALL spinlocks 
+          // BEFORE we attempt to access user memory.
           freeproc(pp);
           release(&pp->lock);
           release(&wait_lock);
+
+          // 3. SAFE ZONE: We hold no locks here. If copyout causes a 
+          // page fault and sleeps for disk I/O, it is completely safe.
+          if(addr != 0 && copyout(p->pagetable, addr, (char *)&child_xstate,
+                                  sizeof(child_xstate)) < 0) {
+            return -1;
+          }
           return pid;
         }
         release(&pp->lock);
@@ -610,8 +676,10 @@ sched(void)
 
   if(!holding(&p->lock))
     panic("sched p->lock");
-  if(mycpu()->noff != 1)
+  if(mycpu()->noff != 1){
+    printf("%d",mycpu()->noff);
     panic("sched locks");
+  }
   if(p->state == RUNNING)
     panic("sched RUNNING");
   if(intr_get())
@@ -705,7 +773,7 @@ sleep(void *chan, struct spinlock *lk)
   // Go to sleep.
   p->chan = chan;
   p->state = SLEEPING;
-  
+
   sched();
 
   // Tidy up.
@@ -981,6 +1049,19 @@ Getvmstats(int pid, uint64 addr)
       stats.pages_swapped_in = p->pages_swapped_in;
       stats.pages_swapped_out = p->pages_swapped_out;
       stats.resident_pages = p->resident_pages;
+
+      stats.disk_reads = p->disk_reads;
+      stats.disk_writes = p->disk_writes;
+
+
+      uint total_io = p->disk_reads + p->disk_writes;
+      
+      if (total_io > 0) {
+          stats.avg_disk_latency = p->total_disk_latency / total_io; 
+      } else {
+          stats.avg_disk_latency = 0;
+      }
+
       release(&p->lock);
 
       if(copyout(myproc()->pagetable, addr, (char *)&stats, sizeof(stats)) < 0)

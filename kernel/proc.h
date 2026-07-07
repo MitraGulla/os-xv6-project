@@ -119,6 +119,10 @@ struct proc {
   int pages_swapped_in;
   int pages_swapped_out;
   int resident_pages;
+  
+  int disk_reads;
+  int disk_writes;
+  int total_disk_latency;
 };
 
 struct mlfqinfo {
@@ -135,4 +139,13 @@ struct vmstats {
   int pages_swapped_in;
   int pages_swapped_out;
   int resident_pages;
+
+  int disk_reads;
+  int disk_writes;
+  int avg_disk_latency;
 };
+
+
+extern int disk_fail; 
+extern int current_disk_sched;
+extern int current_raid_mode;

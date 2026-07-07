@@ -16,6 +16,21 @@
 #include "buf.h"
 #include "virtio.h"
 
+
+#include "proc.h"
+#include "raid.h"
+
+int current_disk_sched = SCHED_FCFS;
+
+#define MAX_DISK_Q 30
+#define ROT_DELAY 5 
+
+struct buf *disk_queue[MAX_DISK_Q];
+int q_size = 0;              
+uint current_head = 0;   
+int disk_is_busy = 0;        
+
+
 // the address of virtio mmio register r.
 #define R(r) ((volatile uint32 *)(VIRTIO0 + (r)))
 
@@ -62,6 +77,10 @@ void
 virtio_disk_init(void)
 {
   uint32 status = 0;
+
+  // global_disk_reads = 0;
+  // global_disk_writes = 0;
+  // global_avg_disk_latency = 0;
 
   initlock(&disk.vdisk_lock, "virtio_disk");
 
@@ -212,116 +231,169 @@ alloc3_desc(int *idx)
   return 0;
 }
 
-void
-virtio_disk_rw(struct buf *b, int write)
+
+uint calc_latency(uint target) {
+  uint diff = (current_head > target) ? (current_head - target) : (target - current_head);
+  return diff + ROT_DELAY; 
+}
+
+
+
+void virtio_submit(void)
 {
-  uint64 sector = b->blockno * (BSIZE / 512);
+  if(q_size == 0) {
+    disk_is_busy = 0;
+    return;
+  }
 
-  acquire(&disk.vdisk_lock);
-
-  // the spec's Section 5.2 says that legacy block operations use
-  // three descriptors: one for type/reserved/sector, one for the
-  // data, one for a 1-byte status result.
-
-  // allocate the three descriptors.
-  int idx[3];
-  while(1){
-    if(alloc3_desc(idx) == 0) {
-      break;
+  int best_qlevel = 10; 
+  for(int i = 0; i < q_size; i++) {
+    int q = (disk_queue[i]->p) ? disk_queue[i]->p->curr_qlevel : 0;
+    
+    if(q < best_qlevel) {
+      best_qlevel = q;
     }
+  }
+
+  int best_idx = -1;
+
+  if(current_disk_sched == 0) { 
+    for(int i = 0; i < q_size; i++) {
+      int q = (disk_queue[i]->p) ? disk_queue[i]->p->curr_qlevel : 0;
+      if(q == best_qlevel) {
+        best_idx = i;
+        break; 
+      }
+    }
+  } 
+  else if(current_disk_sched == 1) { 
+    uint min_dist = 0xFFFFFFFF;
+    for(int i = 0; i < q_size; i++) {
+      int q = (disk_queue[i]->p) ? disk_queue[i]->p->curr_qlevel : 0;
+      
+      if(q == best_qlevel) {
+        uint dist = (disk_queue[i]->blockno > current_head) ? 
+                    (disk_queue[i]->blockno - current_head) : 
+                    (current_head - disk_queue[i]->blockno);
+        
+        if(dist < min_dist) {
+          min_dist = dist;
+          best_idx = i;
+        }
+      }
+    }
+  }
+
+  struct buf *b = disk_queue[best_idx];
+
+  for(int i = best_idx; i < q_size - 1; i++){
+    disk_queue[i] = disk_queue[i + 1];
+  }
+  disk_queue[q_size - 1] = 0;
+  q_size--;
+
+  uint dist = (b->blockno > current_head) ? (b->blockno - current_head) : (current_head - b->blockno);
+  b->calculated_latency = dist + ROT_DELAY; 
+
+  current_head = b->blockno;
+
+  uint64 sector = (uint64)b->blockno * (BSIZE / 512);
+  int idx[3];
+
+  while(1){
+    if(alloc3_desc(idx) == 0) break;
     sleep(&disk.free[0], &disk.vdisk_lock);
   }
 
-  // format the three descriptors.
-  // qemu's virtio-blk.c reads them.
-
   struct virtio_blk_req *buf0 = &disk.ops[idx[0]];
-
-  if(write)
-    buf0->type = VIRTIO_BLK_T_OUT; // write the disk
-  else
-    buf0->type = VIRTIO_BLK_T_IN; // read the disk
+  buf0->type = (b->is_write) ? VIRTIO_BLK_T_OUT : VIRTIO_BLK_T_IN;
   buf0->reserved = 0;
   buf0->sector = sector;
 
-  disk.desc[idx[0]].addr = (uint64) buf0;
+  disk.desc[idx[0]].addr = (uint64)buf0;
   disk.desc[idx[0]].len = sizeof(struct virtio_blk_req);
   disk.desc[idx[0]].flags = VRING_DESC_F_NEXT;
   disk.desc[idx[0]].next = idx[1];
 
-  disk.desc[idx[1]].addr = (uint64) b->data;
+  disk.desc[idx[1]].addr = (uint64)b->data;
   disk.desc[idx[1]].len = BSIZE;
-  if(write)
-    disk.desc[idx[1]].flags = 0; // device reads b->data
-  else
-    disk.desc[idx[1]].flags = VRING_DESC_F_WRITE; // device writes b->data
+  disk.desc[idx[1]].flags = (b->is_write) ? 0 : VRING_DESC_F_WRITE;
   disk.desc[idx[1]].flags |= VRING_DESC_F_NEXT;
   disk.desc[idx[1]].next = idx[2];
 
-  disk.info[idx[0]].status = 0xff; // device writes 0 on success
-  disk.desc[idx[2]].addr = (uint64) &disk.info[idx[0]].status;
+  disk.info[idx[0]].status = 0xff;
+  disk.info[idx[0]].b = b;
+  disk.desc[idx[2]].addr = (uint64)&disk.info[idx[0]].status;
   disk.desc[idx[2]].len = 1;
-  disk.desc[idx[2]].flags = VRING_DESC_F_WRITE; // device writes the status
+  disk.desc[idx[2]].flags = VRING_DESC_F_WRITE;
   disk.desc[idx[2]].next = 0;
 
-  // record struct buf for virtio_disk_intr().
-  b->disk = 1;
-  disk.info[idx[0]].b = b;
-
-  // tell the device the first index in our chain of descriptors.
   disk.avail->ring[disk.avail->idx % NUM] = idx[0];
-
   __sync_synchronize();
-
-  // tell the device another avail ring entry is available.
-  disk.avail->idx += 1; // not % NUM ...
-
+  disk.avail->idx += 1;
   __sync_synchronize();
+  *R(VIRTIO_MMIO_QUEUE_NOTIFY) = 0;
+}
 
-  *R(VIRTIO_MMIO_QUEUE_NOTIFY) = 0; // value is queue number
+void virtio_disk_rw(struct buf *b, int write)
+{
+  acquire(&disk.vdisk_lock);
 
-  // Wait for virtio_disk_intr() to say request has finished.
+  b->is_write = write;
+  b->disk = 1;
+
+  if(q_size >= MAX_DISK_Q)
+    panic("virtio_disk_rw: disk queue full");
+
+  disk_queue[q_size++] = b;
+
+  if(disk_is_busy == 0) {
+    disk_is_busy = 1;
+    virtio_submit();
+  }
+
   while(b->disk == 1) {
     sleep(b, &disk.vdisk_lock);
   }
 
-  disk.info[idx[0]].b = 0;
-  free_chain(idx[0]);
-
   release(&disk.vdisk_lock);
 }
 
-void
-virtio_disk_intr()
+void virtio_disk_intr(void)
 {
   acquire(&disk.vdisk_lock);
 
-  // the device won't raise another interrupt until we tell it
-  // we've seen this interrupt, which the following line does.
-  // this may race with the device writing new entries to
-  // the "used" ring, in which case we may process the new
-  // completion entries in this interrupt, and have nothing to do
-  // in the next interrupt, which is harmless.
   *R(VIRTIO_MMIO_INTERRUPT_ACK) = *R(VIRTIO_MMIO_INTERRUPT_STATUS) & 0x3;
-
   __sync_synchronize();
-
-  // the device increments disk.used->idx when it
-  // adds an entry to the used ring.
 
   while(disk.used_idx != disk.used->idx){
     __sync_synchronize();
     int id = disk.used->ring[disk.used_idx % NUM].id;
 
-    if(disk.info[id].status != 0)
-      panic("virtio_disk_intr status");
+    if(disk.info[id].status != 0) panic("virtio_disk_intr status");
+    if(disk.info[id].b == 0) panic("virtio_disk_intr no buf");
 
     struct buf *b = disk.info[id].b;
-    b->disk = 0;   // disk is done with buf
+    
+    if (b->p) {
+      if (b->is_write) {
+          b->p->disk_writes++;
+      } else {
+          b->p->disk_reads++; 
+      }
+      b->p->total_disk_latency += b->calculated_latency; 
+  }
+
+    b->disk = 0;
     wakeup(b);
+
+    disk.info[id].b = 0;
+    free_chain(id); 
 
     disk.used_idx += 1;
   }
+
+  virtio_submit();
 
   release(&disk.vdisk_lock);
 }

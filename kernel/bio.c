@@ -23,6 +23,8 @@
 #include "fs.h"
 #include "buf.h"
 
+#include "proc.h"
+
 struct {
   struct spinlock lock;
   struct buf buf[NBUF];
@@ -55,7 +57,7 @@ binit(void)
 // Look through buffer cache for block on device dev.
 // If not found, allocate a buffer.
 // In either case, return locked buffer.
-static struct buf*
+struct buf*
 bget(uint dev, uint blockno)
 {
   struct buf *b;
@@ -68,6 +70,10 @@ bget(uint dev, uint blockno)
       b->refcnt++;
       release(&bcache.lock);
       acquiresleep(&b->lock);
+
+      struct proc *p = myproc();
+      b->p = p; 
+
       return b;
     }
   }
@@ -82,6 +88,10 @@ bget(uint dev, uint blockno)
       b->refcnt = 1;
       release(&bcache.lock);
       acquiresleep(&b->lock);
+
+      struct proc *p = myproc();
+      b->p = p; 
+
       return b;
     }
   }
@@ -149,5 +159,3 @@ bunpin(struct buf *b) {
   b->refcnt--;
   release(&bcache.lock);
 }
-
-

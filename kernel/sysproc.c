@@ -163,3 +163,28 @@ sys_getvmstats(void)
 
   return Getvmstats(pid, addr);
 }
+
+
+extern int current_disk_sched; 
+
+uint64 sys_setdisksched(void) {
+  int policy;
+  argint(0, &policy);
+  
+  // 0 = SCHED_FCFS, 1 = SCHED_SSTF
+  if(policy != 0 && policy != 1) return -1; 
+  
+  current_disk_sched = policy;
+  return 0;
+}
+
+
+uint64 sys_setdiskfail(void){
+  int disk;
+  argint(0,&disk);
+
+  if (disk<0 || disk>3) return -1;
+
+  disk_fail=disk;
+  return 0;
+}

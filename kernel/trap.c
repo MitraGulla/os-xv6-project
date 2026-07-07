@@ -319,4 +319,3 @@ devintr()
     return 0;
   }
 }
-

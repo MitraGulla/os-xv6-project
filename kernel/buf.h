@@ -8,5 +8,9 @@ struct buf {
   struct buf *prev; // LRU cache list
   struct buf *next;
   uchar data[BSIZE];
+
+  struct proc *p;         // Process that initiated the request
+  int is_write;           // 1 for write, 0 for read
+  uint calculated_latency;
 };
 

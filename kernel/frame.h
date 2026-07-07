@@ -6,7 +6,7 @@
 
 struct proc;
 
-#define MAX_PAGES 128
+#define MAX_PAGES 64
 #define MAX_SWAP_PAGES 1024
 
 struct frame {
@@ -28,7 +28,6 @@ struct swap_entry {
 };
   
 extern struct swap_entry swap_table[MAX_SWAP_PAGES];
-extern char swap_space[MAX_SWAP_PAGES][PGSIZE];
 extern struct spinlock swap_lock;
 
 #endif

@@ -20,9 +20,13 @@ extern char trampoline[]; // trampoline.S=
 
 
 struct swap_entry swap_table[MAX_SWAP_PAGES];
-char swap_space[MAX_SWAP_PAGES][PGSIZE];
+// char swap_space[MAX_SWAP_PAGES][PGSIZE];
 struct spinlock swap_lock;
 
+
+#define BLKS_PER_PAGE (PGSIZE / BSIZE)
+extern void raid_write(uint logical_block, char *data);
+extern void raid_read(uint logical_block, char *data_out);
 
 // Make a direct-map page table for the kernel.
 pagetable_t
@@ -316,6 +320,42 @@ uvmfree(pagetable_t pagetable, uint64 sz)
   freewalk(pagetable);
 }
 
+static int
+copy_swapped_mapping(pagetable_t new, uint64 va, pte_t src_pte, struct proc *np)
+{
+  pte_t *new_pte;
+  int old_idx, new_idx;
+  uint flags;
+  uint old_base, new_base;
+  char buf[BSIZE];
+  
+
+  old_idx = (int)(src_pte >> 10);
+  if(old_idx < 0 || old_idx >= MAX_SWAP_PAGES)
+    panic("uvmcopy: bad swap index");
+
+  if((new_pte = walk(new, va, 1)) == 0)
+    return -1;
+  if(*new_pte & (PTE_V | PTE_S))
+    panic("uvmcopy: remap swapped");
+
+  
+  if((new_idx = swap_alloc(np)) < 0)
+    return -1;
+
+  old_base = old_idx * BLKS_PER_PAGE;
+  new_base = new_idx * BLKS_PER_PAGE;
+  
+  for(int j = 0; j < BLKS_PER_PAGE; j++) {
+    raid_read(old_base + j, buf);
+    raid_write(new_base + j, buf);
+  }
+
+  flags = PTE_FLAGS(src_pte);
+  flags = (flags & ~PTE_V) | PTE_S;
+  *new_pte = ((uint64)new_idx << 10) | flags;
+  return 0;
+}
 
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz, struct proc *np)
@@ -343,24 +383,12 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz, struct proc *np)
         goto err;
       }
     }
-    
+
     else if(*pte & PTE_S){
-      int old_idx = (*pte >> 10);
-      flags = PTE_FLAGS(*pte);
-      flags = (flags & ~PTE_S) | PTE_V;
-      
-      if((mem = kalloc_user(i, np)) == 0)
+      if(copy_swapped_mapping(new, i, *pte, np) != 0)
         goto err;
-        
-      acquire(&swap_lock);
-      memmove(mem, swap_space[old_idx], PGSIZE);
-      release(&swap_lock);
-      
-      if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-        kfree_user((uint64)mem); 
-        goto err;
-      }
     }
+    
   }
   return 0;
 
@@ -588,6 +616,71 @@ int swap_alloc(struct proc *p) {
 
 void swap_out_page(struct proc *p, uint64 va, uint64 pa) {
   int idx = swap_alloc(p);
+  if(idx < 0) panic("swap space is full");
+
+  pte_t *pte = walk(p->pagetable, va, 0);
+  if(pte == 0 || (*pte & PTE_V) == 0) panic("swap_out_page: invalid PTE");
+
+  int flags = PTE_FLAGS(*pte);
+  flags = (flags & ~PTE_V) | PTE_S;
+  *pte = ((uint64)idx << 10) | flags;
+  sfence_vma();
+
+  uint base_logical_block = idx * BLKS_PER_PAGE;
+  // int proc_priority = p->curr_qlevel; 
+
+  // Push chunks to RAID layer
+  for(int i = 0; i < BLKS_PER_PAGE; i++) {
+    raid_write(base_logical_block + i, (char*)(pa + (i * BSIZE)));
+    // raid_write(base_logical_block + i, (char*)(pa + (i * BSIZE)), proc_priority);
+  }
+
+  p->resident_pages--;
+  p->pages_evicted++;
+  p->pages_swapped_out++;
+}
+
+
+void swap_in_page(struct proc *p, uint64 va, uint64 new_pa) {
+  pte_t *pte = walk(p->pagetable, va, 0);
+  if(pte == 0) panic("swap_in_page: no pte");
+
+  int idx = (*pte >> 10);
+  if(idx < 0 || idx >= MAX_SWAP_PAGES) panic("swap_in_page: invalid index");
+
+  uint base_logical_block = idx * BLKS_PER_PAGE;
+  // int proc_priority = p->curr_qlevel;
+
+  // Read chunks from RAID layer
+  for(int i = 0; i < BLKS_PER_PAGE; i++) {
+    raid_read(base_logical_block + i, (char*)(new_pa + (i * BSIZE)));
+    // raid_read(base_logical_block + i, (char*)(new_pa + (i * BSIZE)), proc_priority);
+  }
+
+  free_swapslot(idx);
+
+  int flags = PTE_FLAGS(*pte);
+  flags = (flags & ~PTE_S) | PTE_V;
+  *pte = PA2PTE(new_pa) | flags;
+
+  p->pages_swapped_in++;
+  sfence_vma();
+}
+
+
+void free_swapslot(int index) {
+  if(index < 0 || index >= MAX_SWAP_PAGES) return;
+
+  acquire(&swap_lock);
+  // memset(swap_space[index],0,PGSIZE);
+  swap_table[index].used = 0;
+  swap_table[index].p = 0;
+
+  release(&swap_lock);
+}
+
+/* void swap_out_page(struct proc *p, uint64 va, uint64 pa) {
+  int idx = swap_alloc(p);
   if(idx < 0)
     panic("swap space is full");
 
@@ -606,10 +699,11 @@ void swap_out_page(struct proc *p, uint64 va, uint64 pa) {
   p->resident_pages--;
   p->pages_evicted++;
   p->pages_swapped_out++;
-}
+} */
 
 
-void swap_in_page(struct proc *p, uint64 va, uint64 new_pa) {
+
+/* void swap_in_page(struct proc *p, uint64 va, uint64 new_pa) {
 
   pte_t *pte = walk(p->pagetable, va, 0);
   if(pte == 0)
@@ -629,18 +723,4 @@ void swap_in_page(struct proc *p, uint64 va, uint64 new_pa) {
   p->pages_swapped_in++;
 
   sfence_vma();
-} 
-
-
-void free_swapslot(int index) {
-  if(index < 0 || index >= MAX_SWAP_PAGES) return;
-
-  acquire(&swap_lock);
-  memset(swap_space[index],0,PGSIZE);
-  swap_table[index].used = 0;
-  swap_table[index].p = 0;
-
-  release(&swap_lock);
-}
-
-
+} */

@@ -28,7 +28,8 @@ OBJS = \
   $K/sysfile.o \
   $K/kernelvec.o \
   $K/plic.o \
-  $K/virtio_disk.o
+  $K/virtio_disk.o \
+  $K/raid.o \
 
 # riscv64-unknown-elf- or riscv64-linux-gnu-
 # perhaps in /opt/riscv/bin
@@ -159,10 +160,14 @@ UPROGS=\
 	$U/_t2\
 	$U/_t3\
 	$U/_t4\
+	$U/_test1\
+	$U/_test2\
+	$U/_test3\
 	
 
 fs.img: mkfs/mkfs README $(UPROGS)
 	mkfs/mkfs fs.img README $(UPROGS)
+	dd if=/dev/zero bs=1024 count=40000 >> fs.img
 
 -include kernel/*.d user/*.d
 

@@ -113,6 +113,9 @@ extern uint64 sys_getlevel(void);
 extern uint64 sys_getmlfqinfo(void);
 extern uint64 sys_getvmstats(void);
 
+extern uint64 sys_setdisksched(void);
+extern uint64 sys_setdiskfail(void);
+
 // An array mapping syscall numbers from syscall.h
 // to the function that handles the system call.
 static uint64 (*syscalls[])(void) = {
@@ -147,6 +150,9 @@ static uint64 (*syscalls[])(void) = {
 [SYS_getlevel] sys_getlevel,
 [SYS_getmlfqinfo] sys_getmlfqinfo,
 [SYS_getvmstats]   sys_getvmstats,
+
+[SYS_setdisksched] sys_setdisksched,
+[SYS_setdiskfail] sys_setdiskfail,
 };
 
 void

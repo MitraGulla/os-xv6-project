@@ -90,21 +90,53 @@ kalloc(void)
 }
 
 
-void kfree_user(uint64 pa) {
+// void kfree_user(uint64 pa) {
+//   acquire(&frame_lock);
+
+//   for(int i = 0; i < MAX_PAGES; i++) {
+//     if(frame_table[i].used==1 && frame_table[i].pa == pa) {
+//       frame_table[i].used = 0;
+
+//       if(frame_table[i].p) {
+//         frame_table[i].p->resident_pages--;
+//       }
+//       break;
+//     }
+//   }
+//   release(&frame_lock);
+//   kfree((void*)pa); 
+// }
+
+void kfree_user(uint64 pa){
   acquire(&frame_lock);
-
-  for(int i = 0; i < MAX_PAGES; i++) {
-    if(frame_table[i].used && frame_table[i].pa == pa) {
-      frame_table[i].used = 0;
-
-      if(frame_table[i].p) {
+  int is_pinned = 0;
+  
+  for(int i=0;i<MAX_PAGES;i++){
+    // CHANGE: Check if the frame is pinned
+    if(frame_table[i].used == 2 && frame_table[i].pa == pa) {
+      is_pinned = 1; // The frame is undergoing I/O, do not touch!
+      break;
+    }
+    
+    // CHANGE: Only clear the frame if it's actively used (1)
+    if(frame_table[i].used == 1 && frame_table[i].pa == pa){
+      frame_table[i].used=0;
+      if(frame_table[i].p){
         frame_table[i].p->resident_pages--;
       }
+      frame_table[i].p=0;
+      frame_table[i].va=0;
+      frame_table[i].pa=0;
+      frame_table[i].ref_bit=0;
       break;
     }
   }
   release(&frame_lock);
-  kfree((void*)pa); 
+  
+  // CHANGE: Only free the physical memory if it wasn't pinned
+  if(!is_pinned){
+    kfree((void*)pa);
+  }
 }
 
 int select_victim() {
@@ -115,7 +147,7 @@ int select_victim() {
   // finding lowest priority level among all processes
   for(int i = 0; i < MAX_PAGES; i++) {
     struct frame *f = &frame_table[i];
-    if(f->used && f->p) {
+    if(f->used==1 && f->p) {
       if(best_level < f->p->curr_qlevel) {
         best_level = f->p->curr_qlevel;
       }
@@ -130,7 +162,7 @@ int select_victim() {
     clock_hand = (clock_hand + 1) % MAX_PAGES;
     struct frame *f = &frame_table[curr];
 
-    if(f->used && f->p && f->p->pagetable) {
+    if(f->used==1 && f->p && f->p->pagetable) {
 
       if(f->p->curr_qlevel != best_level) {
         scanned++;
@@ -150,13 +182,28 @@ int select_victim() {
       }
 
       if(*pte & PTE_A) {
+        f->ref_bit = 1;
         *pte &= ~PTE_A;
         sfence_vma();
       } 
-      else {
-        best_index = curr;
+      
+      // 2. Check the software bit instead of just the hardware bit
+      if(f->ref_bit == 1) {
+        f->ref_bit = 0; // Give it one more chance, consume the grace period
+      } else {
+        best_index = curr; // Evict!
         return best_index;
       }
+
+      // if(*pte & PTE_A) {
+      //   *pte &= ~PTE_A;
+      //   sfence_vma();
+      // } 
+      // else {
+      //   best_index = curr;
+      //   return best_index;
+      // }
+
     }
 
     scanned++;
@@ -168,7 +215,7 @@ int select_victim() {
     clock_hand = (clock_hand + 1) % MAX_PAGES;
     struct frame *f = &frame_table[curr];
 
-    if(f->used && f->p && f->p->pagetable) {
+    if(f->used==1 && f->p && f->p->pagetable) {
 
       pte_t *pte = walk(f->p->pagetable, f->va, 0);
 
@@ -183,13 +230,27 @@ int select_victim() {
       }
 
       if(*pte & PTE_A) {
+        f->ref_bit = 1;
         *pte &= ~PTE_A;
         sfence_vma();
       } 
-      else {
-        best_index = curr;
+      
+      // 2. Check the software bit instead of just the hardware bit
+      if(f->ref_bit == 1) {
+        f->ref_bit = 0; // Give it one more chance, consume the grace period
+      } else {
+        best_index = curr; // Evict!
         return best_index;
       }
+
+      // if(*pte & PTE_A) {
+      //   *pte &= ~PTE_A;
+      //   sfence_vma();
+      // } 
+      // else {
+      //   best_index = curr;
+      //   return best_index;
+      // }
     }
 
     scanned++;
@@ -283,8 +344,22 @@ void* kalloc_user(uint64 va, struct proc *p) {
     slot = select_victim();
     struct frame *f = &frame_table[slot];
 
-    swap_out_page(f->p, f->va, f->pa);
-    pa = f->pa;
+
+    struct proc *victim_p = f->p;
+    uint64 victim_va = f->va;
+    uint64 victim_pa = f->pa;
+
+    f->used=2;
+
+    release(&frame_lock);
+
+    // 3. Now it is safe to sleep while waiting for the disk
+    swap_out_page(victim_p, victim_va, victim_pa);
+
+    // 4. Re-acquire the lock to safely update the frame table
+    acquire(&frame_lock);
+
+    pa = victim_pa;
   }
 
   frame_table[slot].pa = pa;
